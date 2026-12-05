@@ -1529,6 +1529,7 @@ AC_C_BIGENDIAN
 AC_CHECK_FUNCS([ \
   btowc \
   clearenv \
+  getexecpath \
   getgid \
   getpgid \
   getuid \

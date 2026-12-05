@@ -3,6 +3,12 @@
 
 *** Changes since GDB 18
 
+* On OpenBSD, GDB now follows a program through exec, supports
+  'catch exec', and shows the extra signal information in $_siginfo.
+  This needs a kernel with the PT_GET_SIGINFO ptrace request and the
+  TRAP_EXEC signal code.  With the PTRACE_VFORK and PTRACE_VFORK_DONE
+  ptrace events, GDB also follows vfork and supports 'catch vfork'.
+
 * Support for Intel APX registers on amd64 GNU/Linux.
   Support displaying and modifying Intel APX registers (Extended GPRs
   $r16 - $r31) including byte, word and dword pseudo registers.

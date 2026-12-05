@@ -19,6 +19,8 @@
 
 #include "auxv.h"
 #include "frame.h"
+#include "gdbarch.h"
+#include "gdbtypes.h"
 #include "symtab.h"
 #include "objfiles.h"
 
@@ -33,6 +35,137 @@ obsd_skip_solib_resolver (struct gdbarch *gdbarch, CORE_ADDR pc)
     return frame_unwind_caller_pc (get_current_frame ());
   else
     return find_solib_trampoline_target (get_current_frame (), pc);
+}
+
+struct obsd_gdbarch_data
+{
+  struct type *siginfo_type = nullptr;
+};
+
+static const registry<gdbarch>::key<obsd_gdbarch_data>
+     obsd_gdbarch_data_handle;
+
+static struct obsd_gdbarch_data *
+get_obsd_gdbarch_data (struct gdbarch *gdbarch)
+{
+  return &obsd_gdbarch_data_handle.try_emplace (gdbarch);
+}
+
+/* Append a field to the struct or union T at the offset that the ABI
+   puts it, since append_composite_type_field does not align fields.  */
+
+static void
+obsd_append_field (struct type *t, const char *name, struct type *field)
+{
+  append_composite_type_field_aligned (t, name, field, type_align (field));
+}
+
+/* Pad the struct or union T to a multiple of its alignment, as the
+   ABI does.  */
+
+static void
+obsd_pad_type (struct type *t)
+{
+  unsigned align = type_align (t);
+
+  if (align != 0)
+    t->set_length (align_up (t->length (), align));
+}
+
+/* Implement the "get_siginfo_type" gdbarch method.  This is siginfo_t
+   from <sys/siginfo.h>.  */
+
+static struct type *
+obsd_get_siginfo_type (struct gdbarch *gdbarch)
+{
+  obsd_gdbarch_data *obsd_gdbarch_data = get_obsd_gdbarch_data (gdbarch);
+  if (obsd_gdbarch_data->siginfo_type != nullptr)
+    return obsd_gdbarch_data->siginfo_type;
+
+  type *int_type = builtin_type (gdbarch)->builtin_int;
+  type *int32_type = builtin_type (gdbarch)->builtin_int32;
+  type *uint32_type = builtin_type (gdbarch)->builtin_uint32;
+  type *int64_type = builtin_type (gdbarch)->builtin_int64;
+  type *void_ptr_type
+    = lookup_pointer_type (builtin_type (gdbarch)->builtin_void);
+
+  /* pid_t */
+  type_allocator alloc (gdbarch);
+  type *pid_type = alloc.new_type (TYPE_CODE_TYPEDEF,
+				   int32_type->length () * TARGET_CHAR_BIT,
+				   "pid_t");
+  pid_type->set_target_type (int32_type);
+
+  /* uid_t */
+  type *uid_type = alloc.new_type (TYPE_CODE_TYPEDEF,
+				   uint32_type->length () * TARGET_CHAR_BIT,
+				   "uid_t");
+  uid_type->set_target_type (uint32_type);
+
+  /* clock_t */
+  type *clock_type = alloc.new_type (TYPE_CODE_TYPEDEF,
+				     int64_type->length () * TARGET_CHAR_BIT,
+				     "clock_t");
+  clock_type->set_target_type (int64_type);
+
+  /* union sigval */
+  type *sigval_type = arch_composite_type (gdbarch, NULL, TYPE_CODE_UNION);
+  sigval_type->set_name (gdbarch_obstack_strdup (gdbarch, "sigval"));
+  obsd_append_field (sigval_type, "sival_int", int_type);
+  obsd_append_field (sigval_type, "sival_ptr", void_ptr_type);
+  obsd_pad_type (sigval_type);
+
+  /* _pdata */
+  type *pdata_type = arch_composite_type (gdbarch, NULL, TYPE_CODE_UNION);
+
+  /* _kill */
+  type *t = arch_composite_type (gdbarch, NULL, TYPE_CODE_STRUCT);
+  obsd_append_field (t, "_value", sigval_type);
+  obsd_pad_type (t);
+  obsd_append_field (pdata_type, "_kill", t);
+
+  /* _cld */
+  t = arch_composite_type (gdbarch, NULL, TYPE_CODE_STRUCT);
+  obsd_append_field (t, "_utime", clock_type);
+  obsd_append_field (t, "_stime", clock_type);
+  obsd_append_field (t, "_status", int_type);
+  obsd_pad_type (t);
+  obsd_append_field (pdata_type, "_cld", t);
+  obsd_pad_type (pdata_type);
+
+  /* _data */
+  type *data_type = arch_composite_type (gdbarch, NULL, TYPE_CODE_UNION);
+  obsd_append_field (data_type, "_pad",
+		     lookup_array_range_type (int_type, 0, 28));
+
+  /* _proc */
+  t = arch_composite_type (gdbarch, NULL, TYPE_CODE_STRUCT);
+  obsd_append_field (t, "_pid", pid_type);
+  obsd_append_field (t, "_uid", uid_type);
+  obsd_append_field (t, "_pdata", pdata_type);
+  obsd_pad_type (t);
+  obsd_append_field (data_type, "_proc", t);
+
+  /* _fault */
+  t = arch_composite_type (gdbarch, NULL, TYPE_CODE_STRUCT);
+  obsd_append_field (t, "_addr", void_ptr_type);
+  obsd_append_field (t, "_trapno", int_type);
+  obsd_pad_type (t);
+  obsd_append_field (data_type, "_fault", t);
+  obsd_pad_type (data_type);
+
+  /* siginfo_t */
+  type *siginfo_type = arch_composite_type (gdbarch, NULL, TYPE_CODE_STRUCT);
+  siginfo_type->set_name (gdbarch_obstack_strdup (gdbarch, "siginfo"));
+  obsd_append_field (siginfo_type, "si_signo", int_type);
+  obsd_append_field (siginfo_type, "si_code", int_type);
+  obsd_append_field (siginfo_type, "si_errno", int_type);
+  obsd_append_field (siginfo_type, "_data", data_type);
+  obsd_pad_type (siginfo_type);
+
+  obsd_gdbarch_data->siginfo_type = siginfo_type;
+
+  return siginfo_type;
 }
 
 /* OpenBSD signal numbers.  From <sys/signal.h>. */
@@ -297,4 +430,5 @@ obsd_init_abi (struct gdbarch_info info, struct gdbarch *gdbarch)
 				    obsd_gdb_signal_to_target);
 
   set_gdbarch_auxv_parse (gdbarch, svr4_auxv_parse);
+  set_gdbarch_get_siginfo_type (gdbarch, obsd_get_siginfo_type);
 }
