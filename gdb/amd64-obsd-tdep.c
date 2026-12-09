@@ -41,11 +41,22 @@
 /* Default page size.  */
 static const int amd64obsd_page_size = 4096;
 
-/* Return whether THIS_FRAME corresponds to an OpenBSD sigtramp
-   routine.  */
+/* Offsets of the sigreturn(2) call from the start of the signal
+   trampoline, which is page-aligned.  The offset varies from release
+   to release.  */
+static const int amd64obsd_sigreturn_offset[] = {
+  6, 7,				/* OpenBSD 3.5 */
+  9,				/* OpenBSD 6.4 */
+  13,				/* OpenBSD 7.4 */
+  -1
+};
+
+/* If THIS_FRAME is in an OpenBSD signal trampoline, return the offset
+   of the sigreturn(2) call from the start of the trampoline.
+   Otherwise return -1.  */
 
 static int
-amd64obsd_sigtramp_p (const frame_info_ptr &this_frame)
+amd64obsd_find_sigreturn (const frame_info_ptr &this_frame)
 {
   CORE_ADDR pc = get_frame_pc (this_frame);
   CORE_ADDR start_pc = (pc & ~(amd64obsd_page_size - 1));
@@ -61,8 +72,33 @@ amd64obsd_sigtramp_p (const frame_info_ptr &this_frame)
     0x67, 0x00, 0x00, 0x00,	/* movq $SYS_sigreturn, %rax */
     0x0f, 0x05			/* syscall */
   };
-  size_t buflen = (sizeof sigreturn) + 1;
-  gdb_byte *buf;
+  gdb_byte buf[sizeof sigreturn];
+
+  static_assert (sizeof osigreturn == sizeof sigreturn);
+
+  for (const int *offset = amd64obsd_sigreturn_offset; *offset != -1;
+       offset++)
+    {
+      if (!safe_frame_unwind_memory (this_frame, start_pc + *offset, buf))
+	continue;
+
+      /* OpenBSD 5.0 and later use the `syscall' instruction.  Older
+	 versions use `int $0x80'.  Check for both.  */
+      if (memcmp (buf, sigreturn, sizeof sigreturn) == 0
+	  || memcmp (buf, osigreturn, sizeof osigreturn) == 0)
+	return *offset;
+    }
+
+  return -1;
+}
+
+/* Return whether THIS_FRAME corresponds to an OpenBSD sigtramp
+   routine.  */
+
+static int
+amd64obsd_sigtramp_p (const frame_info_ptr &this_frame)
+{
+  CORE_ADDR pc = get_frame_pc (this_frame);
   const char *name;
 
   /* If the function has a valid symbol name, it isn't a
@@ -76,22 +112,7 @@ amd64obsd_sigtramp_p (const frame_info_ptr &this_frame)
   if (find_pc_section (pc) != NULL)
     return 0;
 
-  /* If we can't read the instructions at START_PC, return zero.  */
-  buf = (gdb_byte *) alloca ((sizeof sigreturn) + 1);
-  if (!safe_frame_unwind_memory (this_frame, start_pc + 6, {buf, buflen}))
-    return 0;
-
-  /* Check for sigreturn(2).  Depending on how the assembler encoded
-     the `movq %rsp, %rdi' instruction, the code starts at offset 6 or
-     7.  OpenBSD 5.0 and later use the `syscall' instruction.  Older
-     versions use `int $0x80'.  Check for both.  */
-  if (memcmp (buf, sigreturn, sizeof sigreturn)
-      && memcmp (buf + 1, sigreturn, sizeof sigreturn)
-      && memcmp (buf, osigreturn, sizeof osigreturn)
-      && memcmp (buf + 1, osigreturn, sizeof osigreturn))
-    return 0;
-
-  return 1;
+  return amd64obsd_find_sigreturn (this_frame) != -1;
 }
 
 /* Assuming THIS_FRAME is for a BSD sigtramp routine, return the
@@ -102,6 +123,7 @@ amd64obsd_sigcontext_addr (const frame_info_ptr &this_frame)
 {
   CORE_ADDR pc = get_frame_pc (this_frame);
   ULONGEST offset = (pc & (amd64obsd_page_size - 1));
+  int sigreturn_offset = amd64obsd_find_sigreturn (this_frame);
 
   /* The %rsp register points at `struct sigcontext' upon entry of a
      signal trampoline.  The relevant part of the trampoline is
@@ -110,17 +132,20 @@ amd64obsd_sigcontext_addr (const frame_info_ptr &this_frame)
 	movq    %rsp, %rdi
 	pushq   %rdi
 	movq    $SYS_sigreturn,%rax
-	int     $0x80
+	syscall
 
-     (see /usr/src/sys/arch/amd64/amd64/locore.S).  The `pushq'
-     instruction clobbers %rsp, but its value is saved in `%rdi'.  */
+     (see /usr/src/sys/arch/amd64/amd64/locore.S).  Newer releases
+     start with `endbr64' and call the handler differently, but end
+     the same way.  The `pushq' instruction right before the
+     sigreturn(2) call clobbers %rsp, but its value is saved in
+     `%rdi'.  */
 
-  if (offset > 5)
+  if (sigreturn_offset != -1 && offset >= sigreturn_offset - 1)
     return get_frame_register_unsigned (this_frame, AMD64_RDI_REGNUM);
   else
     return get_frame_register_unsigned (this_frame, AMD64_RSP_REGNUM);
 }
-
+
 /* OpenBSD 3.5 or later.  */
 
 /* Mapping between the general-purpose registers in `struct reg'
