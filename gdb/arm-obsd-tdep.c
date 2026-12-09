@@ -67,6 +67,21 @@ static const struct tramp_frame armobsd_sigframe =
 };
 
 
+/* Implement the "core_read_description" gdbarch method.  */
+
+static const struct target_desc *
+armobsd_core_read_description (struct gdbarch *gdbarch,
+			       struct target_ops *target,
+			       bfd *abfd)
+{
+  /* The floating-point register set holds the 32 VFP double-precision
+     registers and FPSCR.  */
+  if (bfd_get_section_by_name (abfd, ".reg2") != nullptr)
+    return arm_read_description (ARM_FP_TYPE_VFPV3, false);
+
+  return arm_read_description (ARM_FP_TYPE_NONE, false);
+}
+
 /* Override default thumb breakpoints.  */
 static const gdb_byte arm_obsd_thumb_le_breakpoint[] = {0xfe, 0xdf};
 static const gdb_byte arm_obsd_thumb_be_breakpoint[] = {0xdf, 0xfe};
@@ -91,6 +106,7 @@ armobsd_init_abi (struct gdbarch_info info,
 
   set_gdbarch_iterate_over_regset_sections
     (gdbarch, armbsd_iterate_over_regset_sections);
+  set_gdbarch_core_read_description (gdbarch, armobsd_core_read_description);
 
   /* OpenBSD/arm uses -fpcc-struct-return by default.  */
   tdep->struct_return = pcc_struct_return;
