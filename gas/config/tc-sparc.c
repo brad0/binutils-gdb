@@ -1158,16 +1158,6 @@ in_signed_range (bfd_signed_vma val, bfd_signed_vma max)
   return 1;
 }
 
-/* Return non-zero if VAL is in the range 0 to MAX.  */
-
-static inline int
-in_unsigned_range (bfd_vma val, bfd_vma max)
-{
-  if (val > max)
-    return 0;
-  return 1;
-}
-
 /* Return non-zero if VAL is in the range -(MAX/2+1) to MAX.
    (e.g. -15 to +31).  */
 
